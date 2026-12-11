@@ -26,9 +26,9 @@ def health():
 def chat(req: ChatRequest):
     try:
         try:
-            result = mergun_respond(req.prompt, session_id=req.session_id)
+            result = mergun_respond(message=req.prompt, session_id=req.session_id)
         except TypeError:
-            result = mergun_respond(req.prompt)
+            result = mergun_respond(message=req.prompt)
         return {"ok": True, "data": result}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
