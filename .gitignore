@@ -1,0 +1,6 @@
+﻿.env
+__pycache__/
+*.pyc
+mergun_sandbox/
+mergun_memory_fallback.jsonl
+mergun_training_data.jsonl
