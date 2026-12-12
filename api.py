@@ -1,3 +1,4 @@
+import sqlite3
 import os
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
@@ -79,7 +80,10 @@ def improve_proposal(req: ImproveProposalRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-from translator_helper import audit_translation, build_translation_prompt, correct_once, translate_long_text
+from translator_helper import (
+    audit_translation, build_translation_prompt, correct_once, translate_long_text,
+    memory_key, memory_lookup, memory_store, memory_stats,
+)
 
 
 class TranslateRequest(BaseModel):
@@ -88,6 +92,7 @@ class TranslateRequest(BaseModel):
     model: str = Field(default="gpt-4o-mini", pattern=r"\S")
     prompt_only: bool = False
     audit: bool = False
+    use_memory: bool = Field(False, description="Audit and reuse passing translations locally.")
     auto_correct: bool = Field(False, description="Audit and attempt one correction if needed.")
 
 
@@ -100,6 +105,15 @@ class UTF8JSONResponse(JSONResponse):
 def translate(req: TranslateRequest):
     if req.prompt_only:
         return {"ok": True, "prompt": build_translation_prompt(req.text, target_lang=req.target_lang)}
+    key = None
+    if req.use_memory:
+        try:
+            key = memory_key(req.text, req.target_lang, req.model, req.auto_correct)
+            cached = memory_lookup(key)
+            if cached is not None:
+                return cached
+        except (sqlite3.Error, OSError, ValueError):
+            key = None
     try:
         result = translate_long_text(req.text, model=req.model, target_lang=req.target_lang)
     except (RuntimeError, OSError, KeyError, IndexError, ValueError) as exc:
@@ -107,6 +121,25 @@ def translate(req: TranslateRequest):
     response = {"ok": True, "translation": result}
     if req.auto_correct:
         response.update(correct_once(req.text, result, req.target_lang, req.model))
-    elif req.audit:
+    elif req.audit or req.use_memory:
         response["audit"] = audit_translation(req.text, result, req.target_lang, req.model)
+    if req.use_memory:
+        status = "unavailable"
+        if key is not None:
+            try:
+                if key == memory_key(req.text, req.target_lang, req.model, req.auto_correct):
+                    status = memory_store(key, req.text, response)
+                else:
+                    status = "not_stored"
+            except (sqlite3.Error, OSError, ValueError):
+                pass
+        response["memory"] = {"status": status, "estimated_calls_saved": 0}
     return response
+
+
+@app.get("/translate/memory/stats")
+def translation_memory_stats():
+    try:
+        return memory_stats()
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=503, detail="Translation memory unavailable") from exc

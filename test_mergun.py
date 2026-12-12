@@ -150,12 +150,46 @@ def test_auto_correct() -> None:
     print("[PASS] auto_correct -> one attempt, reassessment, original preserved")
 
 
+def test_translation_memory() -> None:
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+    import translator_helper as helper
+
+    with TemporaryDirectory(dir=PROJECT_DIR) as tmp, patch.object(
+        helper, "MEMORY_DB", Path(tmp) / "test.sqlite3"
+    ):
+        args = ("Liquidity fell.", "mn", "test", False)
+        key = helper.memory_key(*args)
+        assert helper.memory_lookup(key) is None
+        response = {"translation": "Хөрвөх чадвар буурлаа.", "audit": {"status": "needs_review"}}
+        for state in ("incomplete", "needs_review"):
+            response["audit"]["status"] = state
+            assert helper.memory_store(key, args[0], response) == "not_stored"
+        assert helper.memory_stats()["entries"] == 0
+        response["audit"]["status"] = "pass"
+        assert helper.memory_store(key, args[0], response) == "stored"
+        assert helper.memory_lookup(key)["translation"] == response["translation"]
+        assert helper.memory_stats() == {"entries": 1, "hits": 1, "estimated_calls_saved": 2}
+        for index, value in enumerate(("Liquidity rose.", "fr", "other", True)):
+            variant = list(args)
+            variant[index] = value
+            assert helper.memory_lookup(helper.memory_key(*variant)) is None
+        with patch.object(helper, "ensure_glossary", return_value={"liquidity": "changed"}):
+            assert helper.memory_lookup(helper.memory_key(*args)) is None
+    status, body = http_json("POST", "/translate", {
+        "text": "test", "prompt_only": True, "use_memory": True,
+    })
+    assert status == 200 and set(body) == {"ok", "prompt"}
+    print("[PASS] translation memory -> persistence, invalidation, audit gate, stats")
+
+
 if __name__ == "__main__":
     print(f"Running Mergun self-check tests against {BASE_URL} ...")
     test_health()
     test_translate()
     test_translation_audit()
     test_auto_correct()
+    test_translation_memory()
     test_chat()
     test_improve_proposal()
     test_memory_fallback_if_present()

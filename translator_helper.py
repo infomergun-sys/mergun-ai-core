@@ -1,3 +1,6 @@
+from contextlib import closing
+import hashlib
+import sqlite3
 from collections import Counter
 import re
 import json
@@ -230,6 +233,61 @@ def translate_long_text(text: str, model: str = "gpt-4o-mini", target_lang: str 
     for part in parts:
         translated_parts.append(translate_with_openai(part, model=model, target_lang=target_lang))
     return "\n\n".join(translated_parts)
+
+
+MEMORY_DB = PROJECT_DIR / "mergun_sandbox" / "translation_memory.sqlite3"
+
+
+def memory_key(text: str, target_lang: str, model: str, auto_correct: bool) -> str:
+    # Bump the version when translation or review policy changes.
+    inputs = [1, text, target_lang, model, auto_correct, ensure_glossary()]
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _memory_db():
+    db = sqlite3.connect(MEMORY_DB, timeout=2)
+    try:
+        db.execute("""CREATE TABLE IF NOT EXISTS translations (
+            key TEXT PRIMARY KEY, payload TEXT NOT NULL, calls INTEGER NOT NULL,
+            hits INTEGER NOT NULL DEFAULT 0)""")
+    except sqlite3.Error:
+        db.close()
+        raise
+    return db
+
+
+def memory_lookup(key: str) -> dict | None:
+    with closing(_memory_db()) as db, db:
+        row = db.execute("SELECT payload, calls FROM translations WHERE key=?", (key,)).fetchone()
+        if not row:
+            return None
+        response = json.loads(row[0])
+        if not isinstance(response, dict) or not isinstance(response.get("audit"), dict):
+            return None
+        if response["audit"].get("status") != "pass" or not response.get("translation"):
+            return None
+        db.execute("UPDATE translations SET hits=hits+1 WHERE key=?", (key,))
+        return dict(response, memory={"status": "hit", "estimated_calls_saved": row[1]})
+
+
+def memory_store(key: str, source: str, response: dict) -> str:
+    if response.get("audit", {}).get("status") != "pass" or not response["translation"].strip():
+        return "not_stored"
+    calls = len(split_paragraphs(source)) + 1
+    if response.get("correction_status") == "applied":
+        calls += 2
+    with closing(_memory_db()) as db, db:
+        db.execute("INSERT OR IGNORE INTO translations(key,payload,calls) VALUES (?,?,?)",
+                   (key, json.dumps(response, ensure_ascii=False), calls))
+    return "stored"
+
+
+def memory_stats() -> dict:
+    with closing(_memory_db()) as db:
+        entries, hits, saved = db.execute(
+            "SELECT count(*), coalesce(sum(hits),0), coalesce(sum(hits*calls),0) FROM translations"
+        ).fetchone()
+    return {"entries": entries, "hits": hits, "estimated_calls_saved": saved}
 
 
 if __name__ == "__main__":
