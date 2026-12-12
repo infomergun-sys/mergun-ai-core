@@ -84,10 +84,40 @@ def test_translate() -> None:
     print("[PASS] /translate -> glossary, UTF-8, validation")
 
 
+def test_translation_audit() -> None:
+    from unittest.mock import patch
+    from translator_helper import audit_translation
+
+    sample = "The bid-ask spread rose 12% at $125.50."
+    status, body = http_json("POST", "/translate", {
+        "text": sample, "prompt_only": True, "audit": True,
+    })
+    assert status == 200 and "prompt" in body and "audit" not in body
+    with patch("translator_helper._completion") as review:
+        review.return_value = '{"omissions":[],"style":[]}'
+        clean = audit_translation(sample, "$125.50 дээр авах, зарах үнийн зөрүү 12%-иар өсөв.")
+        assert clean["status"] == "pass", clean
+        bad = audit_translation(sample + " 12%", "Спред 12% $125.05")
+        assert bad["missing_numbers"] == ["12%", "$125.50"]
+        assert bad["extra_numbers"] == ["$125.05"]
+        assert [w["term"] for w in bad["term_warnings"]] == ["bid-ask spread"]
+        assert bad["status"] == "needs_review"
+        review.return_value = '{"omissions":["B."],"style":["Найруулга"]}'
+        issue = audit_translation("A. B.", "А.")
+        assert issue["status"] == "needs_review" and issue["style"] and issue["omissions"]
+        assert audit_translation("A.", "А.")["status"] == "incomplete"
+        review.return_value = "{}"
+        assert audit_translation("A", "А")["status"] == "incomplete"
+        review.side_effect = TimeoutError()
+        assert audit_translation("A", "А")["status"] == "incomplete"
+    print("[PASS] translation audit -> numbers, terms, omissions, style, fallback")
+
+
 if __name__ == "__main__":
     print(f"Running Mergun self-check tests against {BASE_URL} ...")
     test_health()
     test_translate()
+    test_translation_audit()
     test_chat()
     test_improve_proposal()
     test_memory_fallback_if_present()
