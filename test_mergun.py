@@ -115,11 +115,47 @@ def test_translation_audit() -> None:
     print("[PASS] translation audit -> numbers, terms, omissions, style, fallback")
 
 
+def test_auto_correct() -> None:
+    from unittest.mock import patch
+    from translator_helper import correct_once
+
+    status, body = http_json("POST", "/translate", {
+        "text": "Price fell 12%.", "prompt_only": True, "auto_correct": True,
+    })
+    assert status == 200 and set(body) == {"ok", "prompt"}
+    source = "Price fell 12%."
+    good, bad = "Үнэ 12% буурлаа.", "Үнэ 15% буурлаа."
+    clean = '{"omissions":[],"style":[]}'
+    cases = [
+        (good, [clean], "skipped"),
+        (bad, [TimeoutError()], "skipped"),
+        (bad, [clean, good, clean], "applied"),
+        (bad, [clean, "Үнэ 13% буурлаа.", clean], "rejected"),
+        (bad, [clean, good, TimeoutError()], "rejected"),
+        (bad, [clean, bad], "rejected"),
+        (bad, [clean, ""], "rejected"),
+        (bad, [clean, TimeoutError()], "failed"),
+    ]
+    for draft, answers, expected in cases:
+        with patch("translator_helper._completion", side_effect=answers) as call:
+            result = correct_once(source, draft, "mn", "test")
+            assert call.call_count == len(answers)
+            assert result["correction_status"] == expected, result
+            assert result["original_translation"] == draft
+            if expected == "applied":
+                assert result["translation"] == good and result["audit"]["status"] == "pass"
+                assert result["original_audit"]["missing_numbers"] == ["12%"]
+            else:
+                assert result["translation"] == draft and result["audit"] == result["original_audit"]
+    print("[PASS] auto_correct -> one attempt, reassessment, original preserved")
+
+
 if __name__ == "__main__":
     print(f"Running Mergun self-check tests against {BASE_URL} ...")
     test_health()
     test_translate()
     test_translation_audit()
+    test_auto_correct()
     test_chat()
     test_improve_proposal()
     test_memory_fallback_if_present()

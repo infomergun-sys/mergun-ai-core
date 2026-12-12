@@ -79,7 +79,7 @@ def improve_proposal(req: ImproveProposalRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-from translator_helper import audit_translation, build_translation_prompt, translate_long_text
+from translator_helper import audit_translation, build_translation_prompt, correct_once, translate_long_text
 
 
 class TranslateRequest(BaseModel):
@@ -88,6 +88,7 @@ class TranslateRequest(BaseModel):
     model: str = Field(default="gpt-4o-mini", pattern=r"\S")
     prompt_only: bool = False
     audit: bool = False
+    auto_correct: bool = Field(False, description="Audit and attempt one correction if needed.")
 
 
 class UTF8JSONResponse(JSONResponse):
@@ -104,6 +105,8 @@ def translate(req: TranslateRequest):
     except (RuntimeError, OSError, KeyError, IndexError, ValueError) as exc:
         raise HTTPException(status_code=502, detail="Translation service unavailable") from exc
     response = {"ok": True, "translation": result}
-    if req.audit:
+    if req.auto_correct:
+        response.update(correct_once(req.text, result, req.target_lang, req.model))
+    elif req.audit:
         response["audit"] = audit_translation(req.text, result, req.target_lang, req.model)
     return response
