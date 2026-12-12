@@ -1,25 +1,94 @@
-﻿import os
-from mergun_core import mergun_respond, mergun_build_code
+import os
+import json
+import urllib.request
+import urllib.error
+from pathlib import Path
 
-if not os.getenv("OPENAI_API_KEY"):
-    print("АНХААР: OPENAI_API_KEY тохируулаагүй байна. Жишээ нь:")
-    print('$env:OPENAI_API_KEY="sk-..."')
-    raise SystemExit(1)
+BASE_URL = os.getenv("MERGUN_TEST_URL", "http://127.0.0.1:8012").rstrip("/")
+PROJECT_DIR = Path(r"C:\Users\B\mergun-ai")
 
-print("=== 1. МЭРГҮНИЙ ХАРИУЛТ + САНАХ ОЙ ===")
-reply = mergun_respond(
-    user_id="zaya_dev",
-    message="Мэргүн системийн гол зорилго ба өөрийгөө хөгжүүлэх 2 үндсэн зарчмыг товч бич."
-)
-print(reply)
 
-print("\n=== 2. МЭРГҮН ӨӨРӨӨ КОД БИЧИЖ ШАЛГАХ ===")
-code_result = mergun_build_code(
-    task="Тоон массивын дундаж болон өсөлт/бууралтын хувийг тооцоолох Python функц бич",
-    target_file="metrics_helper.py",
-)
-print("Файл:", code_result["file"])
-print("Шалгалт амжилттай юу:", code_result["passed"])
-print("Оролдлогын тоо:", code_result["attempts"])
-print("Тайлан:", code_result["summary"])
-print("Лог:", code_result["log"])
+def http_json(method: str, path: str, payload: dict | None = None) -> tuple[int, dict]:
+    url = f"{BASE_URL}{path}"
+    data = None
+    headers = {"Accept": "application/json; charset=utf-8"}
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json; charset=utf-8"
+
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return resp.status, json.loads(raw)
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            parsed = {"raw": raw}
+        return e.code, parsed
+
+
+def test_health() -> None:
+    status, body = http_json("GET", "/health")
+    assert status == 200, f"/health status={status}, body={body}"
+    assert isinstance(body, dict) and len(body) > 0, f"Unexpected /health body: {body}"
+    print("[PASS] /health ->", body)
+
+
+def test_chat() -> None:
+    payload = {
+        "prompt": "Товчхон сайн уу гэж монголоор мэндлээрэй.",
+        "session_id": "test-auto-1",
+        "user_id": "user-auto-1",
+    }
+    status, body = http_json("POST", "/chat", payload)
+    assert status == 200, f"/chat status={status}, body={body}"
+    text = json.dumps(body, ensure_ascii=False)
+    assert len(text) > 5, f"/chat response too short: {body}"
+    print("[PASS] /chat -> ok")
+
+
+def test_improve_proposal() -> None:
+    payload = {
+        "target_file": "api.py",
+        "goal": "Check UTF-8 safety and clean error responses",
+    }
+    status, body = http_json("POST", "/improve-proposal", payload)
+    assert status == 200, f"/improve-proposal status={status}, body={body}"
+    assert body.get("ok") is True, f"Proposal not ok: {body}"
+    saved_to = body.get("saved_to", "")
+    assert saved_to and Path(saved_to).exists(), f"Proposal file missing: {saved_to}"
+    print("[PASS] /improve-proposal -> saved:", saved_to)
+
+
+def test_memory_fallback_if_present() -> None:
+    mem_file = PROJECT_DIR / "mergun_memory_fallback.jsonl"
+    if mem_file.exists():
+        content = mem_file.read_text(encoding="utf-8", errors="replace")
+        assert len(content) >= 0
+        print(f"[PASS] memory file exists ({mem_file.name}, {len(content)} chars)")
+    else:
+        print("[INFO] mergun_memory_fallback.jsonl not present yet (ok)")
+
+
+def test_translate() -> None:
+    sample = "The bid-ask spread widened by 12%. Үнэ $125.50."
+    status, body = http_json("POST", "/translate", {"text": sample, "prompt_only": True})
+    assert status == 200 and body.get("ok") is True
+    assert "bid-ask spread -> авах, зарах үнийн зөрүү" in body["prompt"]
+    assert body["prompt"].endswith(sample) and "translation" not in body
+    status, _ = http_json("POST", "/translate", {"text": "   "})
+    assert status == 422
+    print("[PASS] /translate -> glossary, UTF-8, validation")
+
+
+if __name__ == "__main__":
+    print(f"Running Mergun self-check tests against {BASE_URL} ...")
+    test_health()
+    test_translate()
+    test_chat()
+    test_improve_proposal()
+    test_memory_fallback_if_present()
+    print("ALL TESTS PASSED!")

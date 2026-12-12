@@ -1,0 +1,143 @@
+import json
+import os
+from pathlib import Path
+from urllib import request, error
+
+PROJECT_DIR = Path(r"C:\Users\B\mergun-ai")
+GLOSSARY_FILE = PROJECT_DIR / "translation_glossary.json"
+
+DEFAULT_GLOSSARY = {
+    "bid-ask spread": "авах, зарах үнийн зөрүү",
+    "bid price": "авах саналын үнэ",
+    "ask price": "зарах саналын үнэ",
+    "liquidity": "хөрвөх чадвар",
+    "volatility": "хэлбэлзэл",
+    "drawdown": "уналт / drawdown",
+    "order flow": "захиалгын урсгал (order flow)",
+    "footprint": "footprint график",
+    "bullish": "өсөлтийн чиг хандлагатай",
+    "bearish": "бууралтын чиг хандлагатай",
+    "support": "дэмжлэгийн түвшин",
+    "resistance": "эсэргүүцлийн түвшин",
+    "prompt caching": "prompt кэшлэлт",
+    "rollback": "өмнөх төлөвт буцаах (rollback)",
+    "latency": "хариу өгөх хугацаа / хоцролт",
+    "spread": "спред (spread)",
+    "breakout": "түвшин сэтлэлт (breakout)",
+    "pullback": "түр буцалт (pullback)",
+    "slippage": "хүлээгдсэн үнийн зөрүү (slippage)",
+    "sentiment": "зах зээлийн хандлага (sentiment)",
+    "institutional": "институцийн / томоохон байгууллагын",
+    "tape reading": "захиалгын тууз унших (tape reading)",
+    "delta": "дельта (delta)",
+    "imbalance": "тэнцвэргүй байдал (imbalance)",
+}
+
+
+def ensure_glossary() -> dict[str, str]:
+    merged = dict(DEFAULT_GLOSSARY)
+    if GLOSSARY_FILE.exists():
+        try:
+            data = json.loads(GLOSSARY_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                for k, v in data.items():
+                    merged[str(k).lower()] = str(v)
+        except Exception:
+            pass
+    if not GLOSSARY_FILE.exists():
+        GLOSSARY_FILE.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+    return merged
+
+
+def build_translation_prompt(text: str, target_lang: str = "mn", tone: str = "clear_analytical") -> str:
+    glossary = ensure_glossary() if target_lang.lower() in {"mn", "mongolian", "монгол"} else {}
+    glossary_lines = "\n".join(f"- {k} -> {v}" for k, v in glossary.items())
+    return (
+        f"Та мэргэжлийн орчуулагч бөгөөд дараах текстийг '{target_lang}' хэл рүү ({tone} хэв маягаар) орчуулна.\n"
+        "Дүрэм:\n"
+        "1. Үгчилсэн механик орчуулгаас зайлсхийж, утга санааг ойлгомжтой, цэгцтэй буулга.\n"
+        "2. Тоо баримт, нэр, огноо, валютын тэмдэгтийг огт өөрчлөлгүй хэвээр хадгал.\n"
+        "3. Урт нийлмэл нэр томьёог түрүүлж хэрэглэ. Эхэд байхгүй тайлбар, англи хаалт, шалтгаан бүү нэм.\n"
+        "4. Монгол хэлэнд breakout above resistance гэдгийг үнийн хөдөлгөөнөөр илэрхийл. Жишээ нь үнэ эсэргүүцлийн түвшнийг давлаа.\n"
+        "5. Зөвхөн эхэд таарах нэр томьёог хэрэглэж, өгүүлбэрт тохируулан хувилга.\n"
+        f"{glossary_lines}\n\n"
+        "Орчуулах текст:\n"
+        f"{text}"
+    )
+
+
+def translate_with_openai(text: str, model: str = "gpt-4o-mini", target_lang: str = "mn") -> str:
+    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("OPENAI_API_KEY is not set in environment.")
+
+    payload = {
+        "model": model,
+        "messages": [
+            {
+                "role": "system",
+                "content": "Та санхүү, зах зээл болон технологийн чиглэлээр мэргэшсэн орчуулагч. Зөвхөн орчуулсан текстийг цэвэрхэн, товч тодорхой гарга.",
+            },
+            {
+                "role": "user",
+                "content": build_translation_prompt(text=text, target_lang=target_lang),
+            },
+        ],
+        "temperature": 0.2,
+    }
+
+    req = request.Request(
+        "https://api.openai.com/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with request.urlopen(req, timeout=30) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+            return body["choices"][0]["message"]["content"].strip()
+    except error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"OpenAI HTTP {e.code}: {err_body}") from e
+
+
+def split_paragraphs(text: str, max_chars: int = 1200) -> list[str]:
+    paragraphs = [p.strip() for p in (text or "").split("\n\n") if p.strip()]
+    if not paragraphs:
+        paragraphs = [p.strip() for p in (text or "").splitlines() if p.strip()]
+    chunks: list[str] = []
+    current = ""
+    for p in paragraphs:
+        if len(p) > max_chars:
+            if current:
+                chunks.append(current)
+                current = ""
+            for start in range(0, len(p), max_chars):
+                chunks.append(p[start:start + max_chars].strip())
+            continue
+        candidate = f"{current}\n\n{p}".strip() if current else p
+        if len(candidate) <= max_chars:
+            current = candidate
+        else:
+            if current:
+                chunks.append(current)
+            current = p
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def translate_long_text(text: str, model: str = "gpt-4o-mini", target_lang: str = "mn") -> str:
+    parts = split_paragraphs(text, max_chars=1200)
+    translated_parts: list[str] = []
+    for part in parts:
+        translated_parts.append(translate_with_openai(part, model=model, target_lang=target_lang))
+    return "\n\n".join(translated_parts)
+
+
+if __name__ == "__main__":
+    sample = "High volatility and liquidity sweep near resistance after a sharp drawdown."
+    print(build_translation_prompt(sample))

@@ -1,4 +1,4 @@
-﻿import os
+import os
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
@@ -10,6 +10,7 @@ app = FastAPI(title="Mergun AI Core API", version="0.1.0")
 class ChatRequest(BaseModel):
     prompt: str = Field(..., min_length=1)
     session_id: str | None = Field(default="default")
+    user_id: str | None = Field(default="default_user")
 
 
 class CodeRequest(BaseModel):
@@ -19,16 +20,23 @@ class CodeRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "sandbox_dir": os.getenv("MERGUN_SANDBOX_DIR", "default")}
+    return {"status": "ok", "router_ready": True, "sandbox_dir": os.getenv("MERGUN_SANDBOX_DIR", "default")}
 
 
 @app.post("/chat")
 def chat(req: ChatRequest):
     try:
         try:
-            result = mergun_respond(message=req.prompt, session_id=req.session_id)
+            result = mergun_respond(
+                message=req.prompt,
+                session_id=req.session_id,
+                user_id=req.user_id,
+            )
         except TypeError:
-            result = mergun_respond(message=req.prompt)
+            try:
+                result = mergun_respond(message=req.prompt, user_id=req.user_id)
+            except TypeError:
+                result = mergun_respond(message=req.prompt)
         return {"ok": True, "data": result}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -47,3 +55,45 @@ def build_code(req: CodeRequest):
         return {"ok": True, "data": result}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+from self_improver import GuardrailedSelfImprover
+
+_improver = GuardrailedSelfImprover(base_dir=r"C:\Users\B\mergun-ai")
+
+
+class ImproveProposalRequest(BaseModel):
+    target_file: str = "api.py"
+    goal: str = "Improve stability, UTF-8 handling, and error clarity"
+
+
+@app.post("/improve-proposal")
+def improve_proposal(req: ImproveProposalRequest):
+    try:
+        return _improver.propose_improvement(target_file=req.target_file, goal=req.goal)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+from translator_helper import build_translation_prompt, translate_long_text
+
+
+class TranslateRequest(BaseModel):
+    text: str = Field(..., min_length=1, pattern=r"\S")
+    target_lang: str = Field(default="mn", pattern=r"\S")
+    model: str = Field(default="gpt-4o-mini", pattern=r"\S")
+    prompt_only: bool = False
+
+
+@app.post("/translate")
+def translate(req: TranslateRequest):
+    if req.prompt_only:
+        return {"ok": True, "prompt": build_translation_prompt(req.text, target_lang=req.target_lang)}
+    try:
+        result = translate_long_text(req.text, model=req.model, target_lang=req.target_lang)
+    except (RuntimeError, OSError, KeyError, IndexError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="Translation service unavailable") from exc
+    return {"ok": True, "translation": result}
