@@ -183,9 +183,22 @@ def test_translation_memory() -> None:
     print("[PASS] translation memory -> persistence, invalidation, audit gate, stats")
 
 
+def test_dashboard() -> None:
+    with urllib.request.urlopen(BASE_URL + "/dashboard", timeout=10) as resp:
+        assert resp.status == 200 and resp.headers.get_content_type() == "text/html"
+        assert resp.headers.get_content_charset() == "utf-8"
+        html = resp.read().decode("utf-8")
+        assert "Орчуулгын самбар" in html and "fetch('/translate'," in html
+        assert "auto_correct:" in html and "use_memory:" in html
+    status, stats = http_json("GET", "/translate/memory/stats")
+    assert status == 200 and {"hits", "entries", "estimated_calls_saved"} <= stats.keys()
+    print("[PASS] /dashboard -> UTF-8, translation controls, memory stats")
+
+
 if __name__ == "__main__":
     print(f"Running Mergun self-check tests against {BASE_URL} ...")
     test_health()
+    test_dashboard()
     test_translate()
     test_translation_audit()
     test_auto_correct()
