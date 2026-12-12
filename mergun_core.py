@@ -154,14 +154,14 @@ def _judge_node(state: ChatState) -> ChatState:
         )
     ]).content.strip()
 
-    first = verdict.splitlines()[0].upper() if verdict else "OK"
-    if "OK" in first or state.get("turns", 0) >= 2:
+    first = verdict.splitlines()[0].strip().upper() if verdict else ""
+    if first == "OK":
         return {"approved": True, "critique": ""}
     return {"approved": False, "critique": verdict}
 
 
 def _route_chat(state: ChatState) -> str:
-    return "done" if state.get("approved") else "fix"
+    return "done" if state.get("approved") or state.get("turns", 0) >= 2 else "fix"
 
 
 def build_self_improving_chat():
@@ -303,6 +303,8 @@ def mergun_respond(user_id: str, message: str) -> str:
         "turns": 0,
     })
     reply = out["reply"]
+    if not out.get("approved"):
+        return "Дахин шалгах шаардлагатай. (Needs further review.)\n" + reply
     _store.remember(user_id=user_id, user_msg=message, assistant_msg=reply)
     return reply
 

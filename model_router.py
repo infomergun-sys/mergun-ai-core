@@ -39,6 +39,8 @@ class ModelRouter:
             model=model_override or self.openai_model,
             temperature=temperature,
             max_tokens=max_tokens,
+            require_complete=task_type in ("code_trial", "code_plan"),
+            structured=task_type == "code_plan",
         )
 
     def _call_openai(
@@ -48,6 +50,8 @@ class ModelRouter:
         model: str,
         temperature: float,
         max_tokens: int,
+        require_complete: bool = False,
+        structured: bool = False,
     ) -> Dict[str, Any]:
         if not self.openai_api_key:
             raise ValueError("OPENAI_API_KEY tokhiruulaagui baina.")
@@ -62,6 +66,8 @@ class ModelRouter:
                 {"role": "user", "content": prompt},
             ],
         }
+        if structured:
+            payload["response_format"] = {"type": "json_object"}
         headers = {
             "Authorization": f"Bearer {self.openai_api_key}",
             "Content-Type": "application/json; charset=utf-8",
@@ -76,6 +82,8 @@ class ModelRouter:
             with urllib.request.urlopen(req, timeout=60) as resp:
                 raw = resp.read().decode("utf-8")
                 data = json.loads(raw)
+                if require_complete and data["choices"][0].get("finish_reason") != "stop":
+                    raise RuntimeError("Incomplete generation")
                 text = data["choices"][0]["message"]["content"]
                 usage = data.get("usage", {})
                 return {

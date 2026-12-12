@@ -139,11 +139,26 @@ def _term_warnings(source: str, translated: str) -> list[dict]:
     return warnings
 
 
+def _direction_warning(source, translated):
+    match = re.fullmatch(
+        r"(?:the )?(?:price|gold prices?|liquidity|market volatility|trading volume) "
+        r"(fell|dropped|declined|decreased|rose|increased|gained)"
+        r"(?: (?:by )?\d+(?:\.\d+)?%)?\.?", source.strip(), re.I)
+    if not match:
+        return []
+    up = match[1].lower() in {"rose", "increased", "gained"}
+    verbs = re.findall(r"\b(өссөн|өсөв|өслөө|нэмэгдсэн|нэмэгдэв|нэмэгдлээ|буурсан|буурлаа|буурав|унасан|унав|уналаа)\b", translated.lower())
+    if len(verbs) == 1 and up != verbs[0].startswith(("өс", "нэмэгд")):
+        return [{"source": match[1], "translation": verbs[0], "expected": "up" if up else "down"}]
+    return []
+
+
 def audit_translation(source: str, translated: str, target_lang: str = "mn",
                       model: str = "gpt-4o-mini") -> dict:
     before, after = (Counter(_NUMBER.findall(t)) for t in (source, translated))
     mn = target_lang.lower() in {"mn", "монгол", "mongolian"}
     report = {
+        "direction_warnings": _direction_warning(source, translated) if mn else [],
         "missing_numbers": list((before - after).elements()),
         "extra_numbers": list((after - before).elements()),
         "term_warnings": _term_warnings(source, translated) if mn else None,
@@ -240,7 +255,7 @@ MEMORY_DB = PROJECT_DIR / "mergun_sandbox" / "translation_memory.sqlite3"
 
 def memory_key(text: str, target_lang: str, model: str, auto_correct: bool) -> str:
     # Bump the version when translation or review policy changes.
-    inputs = [1, text, target_lang, model, auto_correct, ensure_glossary()]
+    inputs = [2, text, target_lang, model, auto_correct, ensure_glossary()]
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode("utf-8")).hexdigest()
 
 
@@ -256,22 +271,33 @@ def _memory_db():
     return db
 
 
+def _verified_entry(response):
+    if not isinstance(response, dict):
+        return False
+    audit, text = response.get("audit"), response.get("translation")
+    return (isinstance(text, str) and bool(text.strip()) and isinstance(audit, dict)
+            and audit.get("status") == "pass"
+            and not any(value for key, value in audit.items() if key != "status"))
+
+
 def memory_lookup(key: str) -> dict | None:
     with closing(_memory_db()) as db, db:
         row = db.execute("SELECT payload, calls FROM translations WHERE key=?", (key,)).fetchone()
         if not row:
             return None
-        response = json.loads(row[0])
-        if not isinstance(response, dict) or not isinstance(response.get("audit"), dict):
-            return None
-        if response["audit"].get("status") != "pass" or not response.get("translation"):
+        try:
+            response = json.loads(row[0])
+        except (ValueError, TypeError):
+            response = None
+        if not _verified_entry(response):
+            db.execute("DELETE FROM translations WHERE key=?", (key,))
             return None
         db.execute("UPDATE translations SET hits=hits+1 WHERE key=?", (key,))
         return dict(response, memory={"status": "hit", "estimated_calls_saved": row[1]})
 
 
 def memory_store(key: str, source: str, response: dict) -> str:
-    if response.get("audit", {}).get("status") != "pass" or not response["translation"].strip():
+    if not _verified_entry(response) or Counter(_NUMBER.findall(source)) != Counter(_NUMBER.findall(response["translation"])):
         return "not_stored"
     calls = len(split_paragraphs(source)) + 1
     if response.get("correction_status") == "applied":
