@@ -1,5 +1,6 @@
 import os
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from mergun_core import mergun_respond, mergun_build_code
@@ -89,7 +90,12 @@ class TranslateRequest(BaseModel):
     audit: bool = False
 
 
-@app.post("/translate")
+class UTF8JSONResponse(JSONResponse):
+    # Windows PowerShell 5.1 needs an explicit charset for JSON responses.
+    media_type = "application/json; charset=utf-8"
+
+
+@app.post("/translate", response_class=UTF8JSONResponse)
 def translate(req: TranslateRequest):
     if req.prompt_only:
         return {"ok": True, "prompt": build_translation_prompt(req.text, target_lang=req.target_lang)}

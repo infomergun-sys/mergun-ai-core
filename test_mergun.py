@@ -19,6 +19,8 @@ def http_json(method: str, path: str, payload: dict | None = None) -> tuple[int,
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=90) as resp:
+            if path == "/translate":
+                assert resp.headers.get_content_charset() == "utf-8", resp.headers["Content-Type"]
             raw = resp.read().decode("utf-8", errors="replace")
             return resp.status, json.loads(raw)
     except urllib.error.HTTPError as e:
