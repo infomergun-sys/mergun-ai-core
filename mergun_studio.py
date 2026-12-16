@@ -131,7 +131,8 @@ def ensure_engine():
     import os
     base=ROOT.parent/"studio_engine"
     base.mkdir(parents=True,exist_ok=True)
-    home=Path("D:/AI/ComfyUI_windows_portable")
+    from config import COMFYUI_DIR
+    home=COMFYUI_DIR
     models=home/"ComfyUI/models"
     if not (models/"checkpoints/v1-5-pruned-emaonly.safetensors").is_file():
         raise RuntimeError("model_missing")
