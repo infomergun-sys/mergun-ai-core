@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from urllib import request, error
 
-PROJECT_DIR = Path(r"C:\Users\B\mergun-ai")
+from config import PROJECT_DIR
 GLOSSARY_FILE = PROJECT_DIR / "translation_glossary.json"
 
 DEFAULT_GLOSSARY = {

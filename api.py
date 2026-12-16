@@ -110,7 +110,7 @@ def build_code(req: CodeRequest):
 
 from self_improver import GuardrailedSelfImprover
 
-_improver = GuardrailedSelfImprover(base_dir=r"C:\Users\B\mergun-ai")
+_improver = GuardrailedSelfImprover()
 
 
 class ImproveProposalRequest(BaseModel):

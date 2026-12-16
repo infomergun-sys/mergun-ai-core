@@ -3,6 +3,7 @@ import json
 from datetime import datetime
 from typing import Dict, Any
 from model_router import ModelRouter
+from config import PROJECT_DIR
 
 
 class GuardrailedSelfImprover:
@@ -10,8 +11,8 @@ class GuardrailedSelfImprover:
     Undsen failiig shud gemteekhguigeer saijruulaltyn sanal beltgekh modul.
     """
 
-    def __init__(self, base_dir: str = r"C:\Users\B\mergun-ai") -> None:
-        self.base_dir = base_dir
+    def __init__(self, base_dir: str | None = None) -> None:
+        self.base_dir = str(base_dir or PROJECT_DIR)
         self.proposals_dir = os.path.join(base_dir, "proposals")
         os.makedirs(self.proposals_dir, exist_ok=True)
         self.router = ModelRouter()

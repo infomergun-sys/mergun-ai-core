@@ -6,9 +6,8 @@ from pathlib import Path
 
 from evolution_logger import append_snapshot
 
-PROJECT_DIR = Path(r"C:\Users\B\mergun-ai")
+from config import PROJECT_DIR, PYTHON_EXE
 BACKUPS_DIR = PROJECT_DIR / "backups"
-PYTHON_EXE = Path(r"C:\Users\B\AppData\Local\Programs\Python\Python312\python.exe")
 
 
 def run_cmd(args: list[str]) -> tuple[int, str]:
