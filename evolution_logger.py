@@ -2,7 +2,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-PROJECT_DIR = Path(r"C:\Users\B\mergun-ai")
+from config import PROJECT_DIR
 PROPOSALS_DIR = PROJECT_DIR / "proposals"
 BACKUPS_DIR = PROJECT_DIR / "backups"
 LOG_FILE = PROJECT_DIR / "mergun_evolution_log.jsonl"
