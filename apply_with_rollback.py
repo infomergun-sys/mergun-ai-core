@@ -33,6 +33,29 @@ def apply_candidate(target_rel: str, candidate_rel: str) -> None:
         raise ValueError("Target path outside project directory.")
     if not candidate_path.exists():
         raise FileNotFoundError(f"Candidate file not found: {candidate_path}")
+    if target_rel == "mergun_studio.py" and not target_path.exists():
+        if target_path != PROJECT_DIR / target_rel or candidate_path != PROJECT_DIR / "candidate_mergun_studio.py":
+            raise ValueError("Unexpected studio path")
+        data = candidate_path.read_bytes()
+        compile(data.decode("utf8"),target_rel,"exec")
+        with target_path.open("xb") as out:
+            try:
+                out.write(data)
+                out.close()
+                for args in (["-m","py_compile",str(target_path)], [str(PROJECT_DIR/"test_mergun.py")]):
+                    code, log = run_cmd([str(PYTHON_EXE),*args])
+                    print(log)
+                    if code:
+                        raise RuntimeError("New module check failed")
+                append_snapshot("applied_ok:"+target_rel)
+                print("[PASS] Auto-test passed after apply!")
+            except BaseException:
+                out.close()
+                if target_path.read_bytes() == data:
+                    target_path.unlink()
+                append_snapshot("rollback_new:"+target_rel)
+                raise
+        return
     if not target_path.exists():
         raise FileNotFoundError(f"Target file not found: {target_path}")
 

@@ -604,9 +604,194 @@ def test_local_market() -> None:
         print("[PASS] market prefetch, context, cache, batch validation, stale data")
 
 
+def test_private_studio():
+    import base64, io, wave, subprocess
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+    from fastapi.testclient import TestClient
+    import mergun_studio as studio
+    client = TestClient(studio.app,base_url="http://127.0.0.1:8014")
+    assert client.post("/run",json={"mode":"music"}).status_code == 403
+    client.headers["X-Studio"]="1"
+    assert client.post("/run",json={"mode":"music"},headers={"origin":"https://other.invalid"}).status_code==403
+    headers={"Content-Type":"application/octet-stream"}
+    assert client.post("/listen",headers=headers,content=bytes(32000)).status_code==422
+    assert client.post("/listen",headers=headers,content=bytes(640002)).status_code==413
+    assert client.post("/talk",headers={"origin":"https://other.invalid"},json={"text":"hi"}).status_code==403
+    assert client.post("/talk",json={"text":"hi","history":[["q","a"]]*4}).status_code==422
+    with patch.object(studio,"decode_mn",return_value="сайн байна уу"):
+        response=client.post("/listen",headers=headers,content=bytes([10,20])*16000)
+        assert response.json()["text"]=="сайн байна уу"
+    assert "Улаанбаатар" in studio.spoken_answer(studio.Dialogue(text="Монгол улсын нийслэл аль хот вэ?"))
+    with patch.object(studio.httpx,"post") as local:
+        local.return_value.raise_for_status.return_value.json.return_value={"choices":[{"message":{"content":"Тийм ээ."}}]}
+        assert studio.spoken_answer(studio.Dialogue(text="Дахиад хэлээрэй",history=[("Асуулт","Хариу")]))=="Тийм ээ."
+        assert local.call_args.kwargs["json"]["messages"][2]["content"]=="Хариу"
+    long_pcm=studio.np.full(120*16000,0.05,dtype=studio.np.float32)
+    long_pcm[18*16000:19*16000]=0
+    chunks=list(studio.pause_chunks(long_pcm))
+    assert 18*16000<len(chunks[0])<19*16000
+    assert all(0<len(chunk)<=24*16000 for chunk in chunks)
+    assert studio.np.array_equal(studio.np.concatenate(chunks),long_pcm)
+    transcript=" ".join(f"өгүүлбэр {j}" for j in range(70))+" төгсгөл"
+    with patch.object(studio,"decode_mn",return_value=transcript) as model:
+        accepted=client.post("/listen-long",headers=headers,content=bytes([5,26])*1920000)
+        assert accepted.json()["text"]==transcript and len(model.call_args.args[0])==1920000
+        assert client.post("/listen-long",headers=headers,content=bytes(3840002)).status_code==413
+    assert studio.simple_math("тав нэмэх хоёр хэд вэ")=="Хариу нь 7."
+    assert "Тэгээр" in studio.simple_math("9/0")
+    assert studio.simple_math("тав нэмэх хоёр хасах нэг") is None
+    assert "өөрөөр" in studio.validate_reply({"message":{"content":"алдаа"*6}})
+    print("[PASS] 120s capture, no missing samples, transcript tail, arithmetic, repetition")
+    print("[PASS] voice limits, silence, origin, local context and response")
+    def index(name,query):
+        return [dict(doi="10.1234/demo",title="Example",year=2025,source=name)]
+    with patch.object(studio,"catalog",side_effect=index):
+        rows=studio.search("demo")["results"]
+        assert len(rows)==1 and len(rows[0]["sources"])==2
+    with TemporaryDirectory(dir=PROJECT_DIR) as tmp, patch.object(studio,"ROOT",Path(tmp)):
+        buf=io.BytesIO()
+        studio.Image.new("RGB",(80,60),(0,80,180)).save(buf,format="PNG")
+        photo=base64.b64encode(buf.getvalue()).decode()
+        def run(**data):
+            result=client.post("/run",json=data)
+            assert result.is_success,result.text
+            return result.json()["files"]
+        url=run(mode="edit",photos=[photo],look="mono")[0]
+        with studio.Image.open(io.BytesIO(client.get(url).content)) as img:
+            assert len(set(img.getpixel((0,0))))==1
+        video,audio=run(mode="movie",photos=[photo,photo],seconds=2,text="demo")
+        with wave.open(io.BytesIO(client.get(audio).content)) as sound:
+            assert sound.getnchannels()==2 and sound.getnframes()==88200
+        path=Path(tmp)/video.split("/")[-2]/"movie.mp4"
+        raw=subprocess.check_output(["ffprobe","-v","error","-show_entries","stream=codec_name","-of","json",str(path)])
+        assert {s["codec_name"] for s in json.loads(raw)["streams"]}=={"h264","aac"}
+        with patch.object(studio.httpx,"Client") as mock, patch.object(studio.time,"sleep"):
+            engine=mock.return_value.__enter__.return_value
+            engine.post.return_value.raise_for_status.return_value.json.return_value={"prompt_id":"abc"}
+            response=engine.get.return_value.raise_for_status.return_value
+            response.json.return_value={"abc":{"outputs":{"7":{"images":[{"filename":"x.png"}]}}}}
+            response.content=buf.getvalue()
+            studio.picture("test",Path(tmp)/"image.png")
+            assert (Path(tmp)/"image.png").is_file()
+        assert studio.atmosphere("snowy mountain","auto")=="snow"
+        assert studio.atmosphere("rainforest","stars")=="stars"
+        assert studio.atmosphere("rainbow","auto")=="glow"
+        assert client.post("/run",json={"mode":"video","text":""}).status_code==422
+        def backdrop(prompt, dest, wide=False):
+            assert wide and prompt=="snowy forest"
+            studio.Image.new("RGB",(512,288),(10,50,80)).save(dest)
+        with patch.object(studio,"ensure_engine"),patch.object(studio,"picture",side_effect=backdrop):
+            video,image,audio=run(mode="video",text="snowy forest",seconds=2)
+            assert image.endswith("picture.png") and audio.endswith("music.wav")
+            path=Path(tmp)/video.split("/")[-2]/"movie.mp4"
+            import cv2
+            cap=cv2.VideoCapture(str(path))
+            try:
+                assert int(cap.get(cv2.CAP_PROP_FRAME_COUNT))==48
+                samples=[]
+                for k in (15,32):
+                    cap.set(cv2.CAP_PROP_POS_FRAMES,k)
+                    ok,frame=cap.read()
+                    assert ok and frame.shape==(720,1280,3)
+                    samples.append(frame)
+                assert cv2.absdiff(*samples).max()>30
+            finally:
+                cap.release()
+        with patch.object(studio,"RECENT",{}), patch.object(studio,"ensure_engine"), patch.object(studio,"picture",side_effect=backdrop):
+            reply=client.post("/jobs",json={"mode":"video","text":"snowy forest","seconds":2})
+            key=reply.json()["id"]
+            studio.RECENT[key].result(timeout=45)
+            status=client.get("/jobs/"+key).json()
+            assert status["state"]=="done" and len(status["files"])==3
+            assert client.get(status["files"][0]).content[4:8]==b"ftyp"
+            assert client.get("/jobs/unknown").status_code==404
+            assert client.post("/jobs",json={"mode":"image","text":" "}).status_code==422
+        with patch.object(studio,"ensure_engine",side_effect=AssertionError), patch.object(studio,"visual_prompt",side_effect=AssertionError):
+            saved=client.get("/gallery").json()[0]
+            result=client.post("/run",json=dict(mode="video",reuse=saved,text="stars",seconds=2))
+            assert result.json()["reused"] and result.json()["files"][0].endswith("movie.mp4")
+            assert client.post("/run",json=dict(mode="video",reuse="../x",text="stars")).status_code==422
+        result=client.post("/preview",json=dict(mode="image",text="Цастай уулын дунд нарсан ойд гэрэлтэй модон байшин"))
+        assert result.json()["prompt"]=="snowy, mountains, pine forest, warm lights, wooden cabin"
+        assert studio.visual_prompt("blue teapot")=="blue teapot"
+        print("[PASS] Mongolian prompt preview, gallery, path check, offline video reuse")
+        assert studio.caption_time(22050,22050)=="00:00:01,000"
+        line="Цастай уулын бэлд нэгэн жижигхэн байшингийн цонхоор дулаан гэрэл тусна."
+        cues=list(studio.speech_parts(line))
+        assert len(cues)==1 and cues[0].replace("\n"," ")==line
+        assert client.post("/run",json={"mode":"voice","narration":" "}).status_code==422
+        if (Path(studio.__file__).parent/"mergun_sandbox/voice_lib/piper_tts").is_dir() and Path("D:/MergunVoice/model_1211/mergun.onnx").exists():
+            tracks=run(mode="voice",narration="Сайн байна уу? Намайг Мэргүн гэдэг.")
+            assert client.get(tracks[0]).content[:4]==b"RIFF"
+            captions=client.get(tracks[1]).content.decode("utf8")
+            assert captions.count("-->")==2 and "Мэргүн" in captions
+            outputs=run(mode="movie",photos=[photo],seconds=2,narration="Монголын цаст уулс.")
+            assert len(outputs)==4 and client.get(outputs[0]).content[4:8]==b"ftyp"
+            keys=[]
+            for color in ("red","blue"):
+                from uuid import uuid4
+                key=uuid4().hex
+                keys.append(key)
+                (Path(tmp)/key).mkdir()
+                studio.Image.new("RGB",(160,90),color).save(Path(tmp)/key/"picture.png")
+            scenes=dict(mode="story", backgrounds=keys, narration="Сайн уу?")
+            assert client.post("/run",json=scenes).status_code==422
+            scenes["narration"]+="\nТавтай морилно уу. Намайг Мэргүн гэдэг."
+            report=client.post("/run",json=scenes).json()
+            start,cut=report["scene_frames"]
+            assert start==0 and cut>0
+            cap=cv2.VideoCapture(str(Path(tmp)/report["files"][0].split("/")[-2]/"movie.mp4"))
+            try:
+                cap.set(cv2.CAP_PROP_POS_FRAMES,cut-1)
+                assert cap.read()[1][150,150,2]>150
+                assert cap.read()[1][150,150,0]>150
+            finally:
+                cap.release()
+            assert client.post("/plan",json={"topic":"Цастай өглөө, халуун цай"}).json()["source"]=="template"
+            assert client.post("/plan",json={"topic":"test","count":5}).status_code==422
+            with patch.object(studio.httpx,"post") as local:
+                local.return_value.raise_for_status.return_value.json.return_value={"choices":[dict(finish_reason="stop",message=dict(content=json.dumps({
+                    "scene0":{"mn":"Нар мандав.","image":"Rising sun"},
+                    "scene1":{"mn":"Шувууд нисэв.","image":"Flying birds"}})))]}
+                assert len(studio.draft("Өглөө",2))==2
+            scenes.update(backgrounds=[keys[0],""],prompts=["","Blue sky"])
+            def new_image(prompt,path,wide):
+                assert wide and prompt=="Blue sky"
+                studio.Image.new("RGB",(160,90),"blue").save(path)
+            with patch.object(studio,"ensure_engine"),patch.object(studio,"picture",side_effect=new_image) as draw:
+                result=client.post("/run",json=scenes).json()
+                assert result["images"][0]==keys[0] and studio.saved_picture(result["images"][1]).is_file()
+                draw.assert_called_once()
+            refs=[dict(title=f"Title {i}",url=f"https://doi.org/10.1234/{i}") for i in range(2)]
+            with patch.object(studio,"research",return_value={"results":refs}) as find, patch.object(studio,"draft",return_value=[{},{}]) as write:
+                client.post("/plan",json={"topic":"Цастай өглөө, халуун цай"})
+                find.assert_not_called()
+                planned=client.post("/plan",json={"topic":"solar energy","research":True}).json()
+                assert [d["reference"] for d in planned["scenes"]]==refs
+                assert "Title 1" in write.call_args.args[0]
+            for shape in ("portrait","square"):
+                folder=Path(tmp)/shape
+                folder.mkdir()
+                studio.render(folder,[studio.Image.new("RGB",(100,100))],2,"test",shape=shape)
+                cap=cv2.VideoCapture(str(folder/"movie.mp4"))
+                try:
+                    assert cap.read()[1].shape[:2]==studio.FORMATS[shape][::-1]
+                finally:
+                    cap.release()
+            print("[PASS] portrait, square, opt-in sources and linked scenes")
+            print("[PASS] story template, structured draft, mixed gallery and generated image")
+            print("[PASS] narrated story, scene count and exact frame boundary")
+            print("[PASS] local Mongolian speech, caption timing, narrated movie")
+        print("[PASS] asynchronous video and result recovery")
+        print("[PASS] text video, 48 frames, moving particles, 720p, music, image")
+    print("[PASS] studio origin, search merge, mock image, photo, stereo WAV, H264/AAC")
+
+
 if __name__ == "__main__":
     print(f"Running Mergun self-check tests against {BASE_URL} ...")
     test_health()
+    test_private_studio()
     test_chat_judge()
     test_dashboard()
     test_code_trial()
