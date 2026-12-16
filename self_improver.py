@@ -13,7 +13,7 @@ class GuardrailedSelfImprover:
 
     def __init__(self, base_dir: str | None = None) -> None:
         self.base_dir = str(base_dir or PROJECT_DIR)
-        self.proposals_dir = os.path.join(base_dir, "proposals")
+        self.proposals_dir = os.path.join(self.base_dir, "proposals")
         os.makedirs(self.proposals_dir, exist_ok=True)
         self.router = ModelRouter()
 
