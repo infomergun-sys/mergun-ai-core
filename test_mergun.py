@@ -5,7 +5,7 @@ import urllib.error
 from pathlib import Path
 
 BASE_URL = os.getenv("MERGUN_TEST_URL", "http://127.0.0.1:8012").rstrip("/")
-PROJECT_DIR = Path(r"C:\Users\B\mergun-ai")
+from config import PROJECT_DIR
 
 
 def http_json(method: str, path: str, payload: dict | None = None) -> tuple[int, dict]:

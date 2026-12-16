@@ -1,0 +1,13 @@
+"""Shared paths, configurable through environment variables.
+
+MERGUN_PROJECT_DIR  project folder (default: the folder holding this file)
+MERGUN_PYTHON       Python interpreter for compile/test checks (default: the running one)
+"""
+import os
+import sys
+from pathlib import Path
+
+PROJECT_DIR = Path(
+    os.getenv("MERGUN_PROJECT_DIR") or Path(__file__).resolve().parent
+).resolve()
+PYTHON_EXE = Path(os.getenv("MERGUN_PYTHON") or sys.executable)
